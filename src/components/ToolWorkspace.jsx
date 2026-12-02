@@ -441,6 +441,8 @@ export default function ToolWorkspace({ tool, initialFile, onConsumeInitialFile,
                 revokeAllObjectUrls();
                 setResult(null);
                 setFiles([]);
+                setHasSignature(false);
+                setAnnotations({});
               }}
             >
               Process another file

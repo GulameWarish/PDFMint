@@ -225,6 +225,13 @@ export async function processTool(toolId, files, options = {}) {
         await closePdfDoc(pdf, loadingTask);
       }
       const out = await outDoc.save({ useObjectStreams: true });
+      if (out.byteLength >= file.size) {
+        return {
+          blob: new Blob([bytes], { type: 'application/pdf' }),
+          filename: `${file.name.replace(/\.pdf$/i, '')}_compressed.pdf`,
+          summary: `PDF is already well-optimized (${formatBytes(file.size)}). Kept smallest size.`,
+        };
+      }
       const savedPct = Math.max(0, Math.round((1 - out.byteLength / file.size) * 100));
       return {
         blob: new Blob([out], { type: 'application/pdf' }),

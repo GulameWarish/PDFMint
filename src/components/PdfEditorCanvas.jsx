@@ -340,8 +340,8 @@ export default function PdfEditorCanvas({ file, annotations, setAnnotations }) {
             <div
               className="floating-text-input"
               style={{
-                left: `${pendingText.xNorm * 100}%`,
-                top: `${pendingText.yNorm * 100}%`,
+                left: `${Math.min(pendingText.xNorm * 100, 68)}%`,
+                top: `${Math.max(6, Math.min(pendingText.yNorm * 100, 92))}%`,
               }}
             >
               <input
