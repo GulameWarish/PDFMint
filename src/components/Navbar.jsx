@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { ChevronDown, Heart, Menu, X } from 'lucide-react';
 import { TOOLS, CATEGORIES } from '../data/tools';
 import ToolIcon from './ToolIcon';
@@ -7,11 +7,23 @@ export default function Navbar({ activeToolId, onSelectTool, onGoHome }) {
   const [megaOpen, setMegaOpen] = useState(false);
   const [convertOpen, setConvertOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const navRef = useRef(null);
+
+  useEffect(() => {
+    const handleOutside = (e) => {
+      if (navRef.current && !navRef.current.contains(e.target)) {
+        setMegaOpen(false);
+        setConvertOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
 
   const convertTools = TOOLS.filter((t) => t.category === 'convert');
 
   return (
-    <header className="navbar">
+    <header className="navbar" ref={navRef}>
       <div className="navbar-inner">
         <div className="navbar-left">
           <button type="button" className="brand-logo" onClick={onGoHome} aria-label="PDFMint Home">

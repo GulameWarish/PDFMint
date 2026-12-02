@@ -70,7 +70,7 @@ export function parseDxfEntities(dxfText) {
       if (val === 'POLYLINE') {
         polylineEntity = { type: 'LWPOLYLINE', points: [], closed: false, colorIndex: 7 };
       } else if (
-        ['LINE', 'CIRCLE', 'ARC', 'LWPOLYLINE', 'TEXT', 'MTEXT', 'ELLIPSE', 'POINT'].includes(val)
+        ['LINE', 'CIRCLE', 'ARC', 'LWPOLYLINE', 'SPLINE', 'TEXT', 'MTEXT', 'ELLIPSE', 'POINT'].includes(val)
       ) {
         current = { type: val, points: [], colorIndex: 7 };
       }
@@ -89,7 +89,7 @@ export function parseDxfEntities(dxfText) {
         target.colorIndex = parseInt(val, 10);
         break;
       case '10':
-        if (target.type === 'LWPOLYLINE') {
+        if (target.type === 'LWPOLYLINE' || target.type === 'SPLINE') {
           target._pendingX = num;
         } else {
           target.x = num;
@@ -97,7 +97,7 @@ export function parseDxfEntities(dxfText) {
         }
         break;
       case '20':
-        if (target.type === 'LWPOLYLINE') {
+        if (target.type === 'LWPOLYLINE' || target.type === 'SPLINE') {
           target.points.push({ x: target._pendingX || 0, y: num });
         } else {
           target.y = num;
@@ -161,7 +161,7 @@ function computeBounds(entities) {
       const r = e.r || 0;
       expand((e.x || 0) - r, (e.y || 0) - r);
       expand((e.x || 0) + r, (e.y || 0) + r);
-    } else if (e.type === 'LWPOLYLINE') {
+    } else if (e.type === 'LWPOLYLINE' || e.type === 'SPLINE') {
       for (const p of e.points) expand(p.x, p.y);
     } else if (e.type === 'POINT' || e.type === 'TEXT' || e.type === 'MTEXT') {
       expand(e.x, e.y);
@@ -247,7 +247,7 @@ export function renderDxfToCanvas(dxfText, { width = 1600, height = 1130, theme 
       ctx.beginPath();
       ctx.arc(tx(e.x || 0), ty(e.y || 0), Math.max((e.r || 0) * scale, 0.5), start, end);
       ctx.stroke();
-    } else if (e.type === 'LWPOLYLINE' && e.points.length > 1) {
+    } else if ((e.type === 'LWPOLYLINE' || e.type === 'SPLINE') && e.points.length > 1) {
       ctx.beginPath();
       ctx.moveTo(tx(e.points[0].x), ty(e.points[0].y));
       for (let idx = 1; idx < e.points.length; idx++) {
@@ -280,10 +280,17 @@ export function renderDxfToCanvas(dxfText, { width = 1600, height = 1130, theme 
 export async function renderCadFileToPng(file, options = {}) {
   const ext = file.name.split('.').pop().toLowerCase();
 
+  if (ext === 'dwg') {
+    throw new Error(
+      'Binary .DWG files cannot be parsed directly in the browser. Please export your CAD file as .DXF or a CAD image (PNG, JPG, SVG).'
+    );
+  }
+
   if (ext === 'dxf') {
     const text = await file.text();
     const { canvas, entityCount } = renderDxfToCanvas(text, options);
     const blob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
+    if (!blob) throw new Error('Failed to render DXF drawing to image.');
     const bytes = new Uint8Array(await blob.arrayBuffer());
     return {
       bytes,
@@ -301,7 +308,8 @@ export async function renderCadFileToPng(file, options = {}) {
     const img = await new Promise((resolve, reject) => {
       const image = new Image();
       image.onload = () => resolve(image);
-      image.onerror = reject;
+      image.onerror = () =>
+        reject(new Error(`Could not load "${file.name}" as a CAD image.`));
       image.src = url;
     });
     const canvas = document.createElement('canvas');
@@ -312,6 +320,7 @@ export async function renderCadFileToPng(file, options = {}) {
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
     const blob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
+    if (!blob) throw new Error(`Failed to encode "${file.name}" as PNG.`);
     const bytes = new Uint8Array(await blob.arrayBuffer());
     return {
       bytes,

@@ -87,8 +87,21 @@ export default function ToolWorkspace({ tool, onBack }) {
   const [hasSignature, setHasSignature] = useState(false);
 
   const fileInputRef = useRef(null);
+  const objectUrlsRef = useRef(new Set());
+
+  const revokeAllObjectUrls = () => {
+    objectUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
+    objectUrlsRef.current.clear();
+  };
 
   useEffect(() => {
+    return () => {
+      revokeAllObjectUrls();
+    };
+  }, []);
+
+  useEffect(() => {
+    revokeAllObjectUrls();
     setFiles([]);
     setResult(null);
     setError('');
@@ -125,14 +138,56 @@ export default function ToolWorkspace({ tool, onBack }) {
     }
   }, [cadTheme, cadGrid]);
 
+  const isFileAccepted = (file) => {
+    const ext = `.${file.name.split('.').pop().toLowerCase()}`;
+    if (ext === '.dwg') {
+      return {
+        ok: false,
+        reason:
+          'Binary .DWG files cannot be parsed directly in the browser. Please export as .DXF or a CAD image (PNG, JPG, SVG).',
+      };
+    }
+    const rules = (tool.accept || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    if (rules.length === 0) return { ok: true };
+    const mime = (file.type || '').toLowerCase();
+    const matched = rules.some((rule) => {
+      if (rule.startsWith('.')) return ext === rule;
+      if (rule.endsWith('/*')) return mime.startsWith(rule.slice(0, -1));
+      return mime === rule;
+    });
+    if (!matched) {
+      return {
+        ok: false,
+        reason: `"${file.name}" is not a supported file type for ${tool.title}.`,
+      };
+    }
+    return { ok: true };
+  };
+
   const loadFiles = async (incomingList) => {
     const arr = Array.from(incomingList || []);
+    if (fileInputRef.current) fileInputRef.current.value = '';
     if (arr.length === 0) return;
+
+    const validFiles = [];
+    for (const f of arr) {
+      const check = isFileAccepted(f);
+      if (!check.ok) {
+        setError(check.reason);
+        return;
+      }
+      validFiles.push(f);
+    }
+
     setError('');
+    if (result?.url) {
+      URL.revokeObjectURL(result.url);
+      objectUrlsRef.current.delete(result.url);
+    }
     setResult(null);
 
     const enriched = await Promise.all(
-      arr.map(async (file) => {
+      validFiles.map(async (file) => {
         const id = `${file.name}-${file.size}-${Math.random().toString(36).slice(2, 8)}`;
         const lower = file.name.toLowerCase();
         let thumbnail = null;
@@ -153,6 +208,7 @@ export default function ToolWorkspace({ tool, onBack }) {
             thumbnail = rendered.dataUrl;
           } else if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|svg)$/i.test(lower)) {
             thumbnail = URL.createObjectURL(file);
+            objectUrlsRef.current.add(thumbnail);
           }
         } catch {
           // Fallback to generic card if preview fails
@@ -195,7 +251,14 @@ export default function ToolWorkspace({ tool, onBack }) {
   };
 
   const removeFile = (id) => {
-    setFiles((prev) => prev.filter((f) => f.id !== id));
+    setFiles((prev) => {
+      const target = prev.find((f) => f.id === id);
+      if (target?.thumbnail?.startsWith('blob:')) {
+        URL.revokeObjectURL(target.thumbnail);
+        objectUrlsRef.current.delete(target.thumbnail);
+      }
+      return prev.filter((f) => f.id !== id);
+    });
   };
 
   const toggleSelectPage = (index) => {
@@ -307,6 +370,7 @@ export default function ToolWorkspace({ tool, onBack }) {
         }
       );
       const url = URL.createObjectURL(res.blob);
+      objectUrlsRef.current.add(url);
       setResult({ ...res, url });
     } catch (err) {
       setError(err?.message || 'Something went wrong while processing your file.');
@@ -344,6 +408,7 @@ export default function ToolWorkspace({ tool, onBack }) {
               type="button"
               className="btn-secondary-lg"
               onClick={() => {
+                revokeAllObjectUrls();
                 setResult(null);
                 setFiles([]);
               }}
@@ -397,6 +462,13 @@ export default function ToolWorkspace({ tool, onBack }) {
             >
               <Sparkles size={16} /> Try with Sample CAD Floor Plan (.dxf)
             </button>
+          )}
+
+          {error && (
+            <div className="error-banner" style={{ marginTop: 18, maxWidth: 480 }}>
+              <AlertCircle size={16} />
+              <span>{error}</span>
+            </div>
           )}
         </div>
       ) : (
@@ -455,7 +527,11 @@ export default function ToolWorkspace({ tool, onBack }) {
                           className={`page-thumb-card ${active ? 'selected' : ''}`}
                           onClick={() => toggleSelectPage(p.index)}
                         >
-                          <img src={p.thumbnail} alt={`Page ${p.pageNumber}`} />
+                          {p.thumbnail ? (
+                            <img src={p.thumbnail} alt={`Page ${p.pageNumber}`} />
+                          ) : (
+                            <div className="thumb-placeholder">Page {p.pageNumber}</div>
+                          )}
                           <span>Page {p.pageNumber}</span>
                         </button>
                       );
@@ -474,11 +550,15 @@ export default function ToolWorkspace({ tool, onBack }) {
                   <div className="page-thumb-grid">
                     {pageOrder.map((item, pos) => (
                       <div key={`${item.index}-${pos}`} className="page-thumb-card organize">
-                        <img
-                          src={item.thumbnail}
-                          alt={`Page ${item.index + 1}`}
-                          style={{ transform: `rotate(${item.rotate}deg)` }}
-                        />
+                        {item.thumbnail ? (
+                          <img
+                            src={item.thumbnail}
+                            alt={`Page ${item.index + 1}`}
+                            style={{ transform: `rotate(${item.rotate}deg)` }}
+                          />
+                        ) : (
+                          <div className="thumb-placeholder">Page {item.index + 1}</div>
+                        )}
                         <span>Page {item.index + 1}</span>
                         <div className="organize-actions">
                           <button type="button" onClick={() => moveOrganizePage(pos, -1)} title="Move Left">←</button>

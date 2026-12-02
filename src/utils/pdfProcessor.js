@@ -38,42 +38,67 @@ export function parsePageRange(rangeStr, totalPages) {
 }
 
 export async function getPdfInfo(file) {
-  const bytes = await file.arrayBuffer();
-  const loadingTask = pdfjsLib.getDocument({ data: bytes });
-  const pdf = await loadingTask.promise;
-  const page = await pdf.getPage(1);
-  const viewport = page.getViewport({ scale: 0.4 });
-  const canvas = document.createElement('canvas');
-  canvas.width = viewport.width;
-  canvas.height = viewport.height;
-  const ctx = canvas.getContext('2d');
-  await page.render({ canvasContext: ctx, viewport }).promise;
-  return {
-    numPages: pdf.numPages,
-    thumbnail: canvas.toDataURL('image/png'),
-  };
-}
-
-export async function getPdfAllThumbnails(file, maxPages = 40) {
-  const bytes = await file.arrayBuffer();
+  const bytes = new Uint8Array(await file.arrayBuffer());
   const pdf = await pdfjsLib.getDocument({ data: bytes }).promise;
-  const count = Math.min(pdf.numPages, maxPages);
-  const thumbs = [];
-  for (let i = 1; i <= count; i++) {
-    const page = await pdf.getPage(i);
-    const viewport = page.getViewport({ scale: 0.32 });
+  try {
+    const page = await pdf.getPage(1);
+    const viewport = page.getViewport({ scale: 0.4 });
     const canvas = document.createElement('canvas');
     canvas.width = viewport.width;
     canvas.height = viewport.height;
     const ctx = canvas.getContext('2d');
     await page.render({ canvasContext: ctx, viewport }).promise;
-    thumbs.push({
-      pageNumber: i,
-      index: i - 1,
+    return {
+      numPages: pdf.numPages,
       thumbnail: canvas.toDataURL('image/png'),
-    });
+    };
+  } finally {
+    await pdf.destroy();
   }
-  return { numPages: pdf.numPages, thumbs };
+}
+
+export async function getPdfAllThumbnails(file, maxThumbPages = 60) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const pdf = await pdfjsLib.getDocument({ data: bytes }).promise;
+  try {
+    const thumbs = [];
+    for (let i = 1; i <= pdf.numPages; i++) {
+      if (i <= maxThumbPages) {
+        const page = await pdf.getPage(i);
+        const viewport = page.getViewport({ scale: 0.32 });
+        const canvas = document.createElement('canvas');
+        canvas.width = viewport.width;
+        canvas.height = viewport.height;
+        const ctx = canvas.getContext('2d');
+        await page.render({ canvasContext: ctx, viewport }).promise;
+        thumbs.push({
+          pageNumber: i,
+          index: i - 1,
+          thumbnail: canvas.toDataURL('image/png'),
+        });
+      } else {
+        thumbs.push({
+          pageNumber: i,
+          index: i - 1,
+          thumbnail: null,
+        });
+      }
+    }
+    return { numPages: pdf.numPages, thumbs };
+  } finally {
+    await pdf.destroy();
+  }
+}
+
+function sanitizeWinAnsi(str) {
+  return String(str || '')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/\u2022/g, '*')
+    .replace(/\u2026/g, '...')
+    .replace(/\u00A0/g, ' ')
+    .replace(/[^\x20-\x7E\xA0-\xFF\n]/g, '?');
 }
 
 function hexToRgb01(hex) {
@@ -85,6 +110,9 @@ function hexToRgb01(hex) {
 }
 
 export async function processTool(toolId, files, options = {}) {
+  if (toolId !== 'html-to-pdf' && (!files || files.length === 0)) {
+    throw new Error('Please select at least one file first.');
+  }
   switch (toolId) {
     case 'merge': {
       const merged = await PDFDocument.create();
@@ -157,23 +185,27 @@ export async function processTool(toolId, files, options = {}) {
       // Rasterize-compress for strong reduction
       const scale = level === 'extreme' ? 1.0 : 1.4;
       const quality = level === 'extreme' ? 0.52 : 0.74;
-      const pdf = await pdfjsLib.getDocument({ data: bytes }).promise;
+      const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(bytes) }).promise;
       const outDoc = await PDFDocument.create();
 
-      for (let i = 1; i <= pdf.numPages; i++) {
-        const page = await pdf.getPage(i);
-        const viewport = page.getViewport({ scale });
-        const canvas = document.createElement('canvas');
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
-        const ctx = canvas.getContext('2d');
-        await page.render({ canvasContext: ctx, viewport }).promise;
-        const jpgDataUrl = canvas.toDataURL('image/jpeg', quality);
-        const jpgBytes = await fetch(jpgDataUrl).then((r) => r.arrayBuffer());
-        const img = await outDoc.embedJpg(jpgBytes);
-        const origVp = page.getViewport({ scale: 1 });
-        const newPage = outDoc.addPage([origVp.width, origVp.height]);
-        newPage.drawImage(img, { x: 0, y: 0, width: origVp.width, height: origVp.height });
+      try {
+        for (let i = 1; i <= pdf.numPages; i++) {
+          const page = await pdf.getPage(i);
+          const viewport = page.getViewport({ scale });
+          const canvas = document.createElement('canvas');
+          canvas.width = viewport.width;
+          canvas.height = viewport.height;
+          const ctx = canvas.getContext('2d');
+          await page.render({ canvasContext: ctx, viewport }).promise;
+          const jpgDataUrl = canvas.toDataURL('image/jpeg', quality);
+          const jpgBytes = await fetch(jpgDataUrl).then((r) => r.arrayBuffer());
+          const img = await outDoc.embedJpg(jpgBytes);
+          const origVp = page.getViewport({ scale: 1 });
+          const newPage = outDoc.addPage([origVp.width, origVp.height]);
+          newPage.drawImage(img, { x: 0, y: 0, width: origVp.width, height: origVp.height });
+        }
+      } finally {
+        await pdf.destroy();
       }
       const out = await outDoc.save({ useObjectStreams: true });
       const savedPct = Math.max(0, Math.round((1 - out.byteLength / file.size) * 100));
@@ -186,42 +218,47 @@ export async function processTool(toolId, files, options = {}) {
 
     case 'pdf-to-jpg': {
       const file = files[0];
-      const bytes = await file.arrayBuffer();
+      const bytes = new Uint8Array(await file.arrayBuffer());
       const pdf = await pdfjsLib.getDocument({ data: bytes }).promise;
       const scale = options.dpi === 'high' ? 2.2 : 1.5;
 
-      if (pdf.numPages === 1) {
-        const page = await pdf.getPage(1);
-        const viewport = page.getViewport({ scale });
-        const canvas = document.createElement('canvas');
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
-        await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
-        const blob = await new Promise((res) => canvas.toBlob(res, 'image/jpeg', 0.92));
-        return {
-          blob,
-          filename: `${file.name.replace(/\.pdf$/i, '')}.jpg`,
-          summary: 'Converted 1 PDF page to JPG.',
-        };
-      }
+      try {
+        if (pdf.numPages === 1) {
+          const page = await pdf.getPage(1);
+          const viewport = page.getViewport({ scale });
+          const canvas = document.createElement('canvas');
+          canvas.width = viewport.width;
+          canvas.height = viewport.height;
+          await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+          const blob = await new Promise((res) => canvas.toBlob(res, 'image/jpeg', 0.92));
+          if (!blob) throw new Error('Failed to render PDF page to JPG.');
+          return {
+            blob,
+            filename: `${file.name.replace(/\.pdf$/i, '')}.jpg`,
+            summary: 'Converted 1 PDF page to JPG.',
+          };
+        }
 
-      const zip = new JSZip();
-      for (let i = 1; i <= pdf.numPages; i++) {
-        const page = await pdf.getPage(i);
-        const viewport = page.getViewport({ scale });
-        const canvas = document.createElement('canvas');
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
-        await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
-        const blob = await new Promise((res) => canvas.toBlob(res, 'image/jpeg', 0.9));
-        zip.file(`page_${i}.jpg`, blob);
+        const zip = new JSZip();
+        for (let i = 1; i <= pdf.numPages; i++) {
+          const page = await pdf.getPage(i);
+          const viewport = page.getViewport({ scale });
+          const canvas = document.createElement('canvas');
+          canvas.width = viewport.width;
+          canvas.height = viewport.height;
+          await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+          const blob = await new Promise((res) => canvas.toBlob(res, 'image/jpeg', 0.9));
+          if (blob) zip.file(`page_${i}.jpg`, blob);
+        }
+        const zipBlob = await zip.generateAsync({ type: 'blob' });
+        return {
+          blob: zipBlob,
+          filename: `${file.name.replace(/\.pdf$/i, '')}_images.zip`,
+          summary: `Converted ${pdf.numPages} PDF pages to JPG images (ZIP).`,
+        };
+      } finally {
+        await pdf.destroy();
       }
-      const zipBlob = await zip.generateAsync({ type: 'blob' });
-      return {
-        blob: zipBlob,
-        filename: `${file.name.replace(/\.pdf$/i, '')}_images.zip`,
-        summary: `Converted ${pdf.numPages} PDF pages to JPG images (ZIP).`,
-      };
     }
 
     case 'jpg-to-pdf': {
@@ -235,20 +272,25 @@ export async function processTool(toolId, files, options = {}) {
         if (file.type === 'image/png' || file.name.toLowerCase().endsWith('.png')) {
           img = await doc.embedPng(bytes);
         } else {
-          // Convert any other image via canvas to JPEG/PNG
+          // Convert any other image via canvas to PNG
           const url = URL.createObjectURL(file);
-          const loaded = await new Promise((res, rej) => {
-            const i = new Image();
-            i.onload = () => res(i);
-            i.onerror = rej;
-            i.src = url;
-          });
-          URL.revokeObjectURL(url);
+          let loaded;
+          try {
+            loaded = await new Promise((res, rej) => {
+              const i = new Image();
+              i.onload = () => res(i);
+              i.onerror = () => rej(new Error(`Could not load image "${file.name}".`));
+              i.src = url;
+            });
+          } finally {
+            URL.revokeObjectURL(url);
+          }
           const canvas = document.createElement('canvas');
           canvas.width = loaded.naturalWidth;
           canvas.height = loaded.naturalHeight;
           canvas.getContext('2d').drawImage(loaded, 0, 0);
           const pngBlob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
+          if (!pngBlob) throw new Error(`Failed to process image "${file.name}".`);
           img = await doc.embedPng(await pngBlob.arrayBuffer());
         }
 
@@ -404,7 +446,7 @@ export async function processTool(toolId, files, options = {}) {
       const file = files[0];
       const doc = await PDFDocument.load(await file.arrayBuffer(), { ignoreEncryption: true });
       const font = await doc.embedFont(StandardFonts.HelveticaBold);
-      const text = options.watermarkText || 'CONFIDENTIAL';
+      const text = sanitizeWinAnsi(options.watermarkText || 'CONFIDENTIAL');
       const opacity = Number(options.watermarkOpacity ?? 0.3);
       const size = Number(options.watermarkSize ?? 48);
       const color = hexToRgb01(options.watermarkColor || '#E5322D');
@@ -499,11 +541,17 @@ export async function processTool(toolId, files, options = {}) {
     }
 
     case 'html-to-pdf': {
-      let text = options.htmlText || '';
-      if (!text && files[0]) {
+      let rawText = options.htmlText || '';
+      if (!rawText && files[0]) {
         const raw = await files[0].text();
-        text = raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+        rawText = raw
+          .replace(/<br\s*\/?>/gi, '\n')
+          .replace(/<\/(p|div|h[1-6]|li|tr)>/gi, '\n')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/[ \t]+/g, ' ')
+          .trim();
       }
+      const text = sanitizeWinAnsi(rawText);
       if (!text.trim()) throw new Error('Enter text/HTML or upload a .txt/.html file.');
 
       const doc = await PDFDocument.create();
@@ -513,27 +561,54 @@ export async function processTool(toolId, files, options = {}) {
       const margin = 50;
       let page = doc.addPage([595.28, 841.89]);
       let y = 841.89 - margin;
-
-      const words = text.split(/\s+/);
-      let line = '';
       const maxWidth = 595.28 - margin * 2;
 
-      for (const word of words) {
-        const test = line ? `${line} ${word}` : word;
-        if (font.widthOfTextAtSize(test, fontSize) > maxWidth) {
-          page.drawText(line, { x: margin, y, size: fontSize, font, color: rgb(0.1, 0.1, 0.12) });
-          y -= lineHeight;
-          line = word;
-          if (y < margin) {
-            page = doc.addPage([595.28, 841.89]);
-            y = 841.89 - margin;
-          }
-        } else {
-          line = test;
+      const drawLine = (str) => {
+        if (y < margin) {
+          page = doc.addPage([595.28, 841.89]);
+          y = 841.89 - margin;
         }
-      }
-      if (line) {
-        page.drawText(line, { x: margin, y, size: fontSize, font, color: rgb(0.1, 0.1, 0.12) });
+        if (str) {
+          page.drawText(str, { x: margin, y, size: fontSize, font, color: rgb(0.1, 0.1, 0.12) });
+        }
+        y -= lineHeight;
+      };
+
+      const paragraphs = text.split(/\r?\n/);
+      for (const para of paragraphs) {
+        if (!para.trim()) {
+          drawLine('');
+          continue;
+        }
+        const words = para.trim().split(/\s+/);
+        let line = '';
+        for (const word of words) {
+          const test = line ? `${line} ${word}` : word;
+          if (font.widthOfTextAtSize(test, fontSize) > maxWidth) {
+            if (line) {
+              drawLine(line);
+              line = '';
+            }
+            // Break single long word/URL if it exceeds maxWidth
+            if (font.widthOfTextAtSize(word, fontSize) > maxWidth) {
+              let chunk = '';
+              for (const ch of word) {
+                if (font.widthOfTextAtSize(chunk + ch, fontSize) > maxWidth) {
+                  drawLine(chunk);
+                  chunk = ch;
+                } else {
+                  chunk += ch;
+                }
+              }
+              line = chunk;
+            } else {
+              line = word;
+            }
+          } else {
+            line = test;
+          }
+        }
+        if (line) drawLine(line);
       }
 
       const out = await doc.save();
@@ -609,42 +684,46 @@ export async function processTool(toolId, files, options = {}) {
 
     case 'pdf-to-word': {
       const file = files[0];
-      const bytes = await file.arrayBuffer();
+      const bytes = new Uint8Array(await file.arrayBuffer());
       const pdf = await pdfjsLib.getDocument({ data: bytes }).promise;
       const sections = [];
 
-      for (let i = 1; i <= pdf.numPages; i++) {
-        const page = await pdf.getPage(i);
-        const textContent = await page.getTextContent();
-        const lines = [];
-        let currentLine = '';
-        let lastY = null;
+      try {
+        for (let i = 1; i <= pdf.numPages; i++) {
+          const page = await pdf.getPage(i);
+          const textContent = await page.getTextContent();
+          const lines = [];
+          let currentLine = '';
+          let lastY = null;
 
-        for (const item of textContent.items) {
-          if ('str' in item) {
-            const y = Math.round(item.transform[5]);
-            if (lastY !== null && Math.abs(y - lastY) > 6) {
-              if (currentLine.trim()) lines.push(currentLine.trim());
-              currentLine = item.str;
-            } else {
-              currentLine += (currentLine ? ' ' : '') + item.str;
+          for (const item of textContent.items) {
+            if ('str' in item) {
+              const y = Math.round(item.transform[5]);
+              if (lastY !== null && Math.abs(y - lastY) > 6) {
+                if (currentLine.trim()) lines.push(currentLine.trim());
+                currentLine = item.str;
+              } else {
+                currentLine += (currentLine ? ' ' : '') + item.str;
+              }
+              lastY = y;
             }
-            lastY = y;
           }
-        }
-        if (currentLine.trim()) lines.push(currentLine.trim());
+          if (currentLine.trim()) lines.push(currentLine.trim());
 
-        sections.push({
-          heading: `Page ${i}`,
-          paragraphs: lines.length > 0 ? lines : ['[No selectable text found on this page]'],
-        });
+          sections.push({
+            heading: `Page ${i}`,
+            paragraphs: lines.length > 0 ? lines : ['[No selectable text found on this page]'],
+          });
+        }
+      } finally {
+        await pdf.destroy();
       }
 
       const docxBlob = await buildDocxBlob(sections);
       return {
         blob: docxBlob,
         filename: `${file.name.replace(/\.pdf$/i, '')}.docx`,
-        summary: `Converted ${pdf.numPages} PDF page(s) to an editable Word (.docx) document.`,
+        summary: `Converted ${sections.length} PDF page(s) to an editable Word (.docx) document.`,
       };
     }
 
