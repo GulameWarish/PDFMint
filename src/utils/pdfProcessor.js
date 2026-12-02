@@ -661,8 +661,8 @@ export async function processTool(toolId, files, options = {}) {
         sections.push({
           heading: `CAD Drawing: ${file.name}`,
           paragraphs: [
-            rendered.isDxf
-              ? `Source: AutoCAD DXF (${rendered.entityCount} vector entities rendered)`
+            rendered.isVectorCad
+              ? `Source: AutoCAD ${rendered.cadFormat} (${rendered.entityCount} vector entities rendered)`
               : `Source: CAD Image (${rendered.width} × ${rendered.height} px)`,
           ],
           image: {
@@ -679,6 +679,99 @@ export async function processTool(toolId, files, options = {}) {
         blob: docxBlob,
         filename: `${files[0].name.replace(/\.[^.]+$/, '')}_cad.docx`,
         summary: `Converted ${files.length} CAD drawing(s)/image(s) into a Word (.docx) document.`,
+      };
+    }
+
+    case 'cad-to-image': {
+      const theme = options.cadTheme || 'paper';
+      const showGrid = options.cadGrid !== false;
+      const fmt = options.imageFormat === 'jpeg' ? 'jpeg' : 'png';
+      const ext = fmt === 'jpeg' ? 'jpg' : 'png';
+
+      if (files.length === 1) {
+        const rendered = await renderCadFileToPng(files[0], { theme, showGrid, format: fmt });
+        return {
+          blob: rendered.blob,
+          filename: `${files[0].name.replace(/\.[^.]+$/, '')}.${ext}`,
+          summary: `Converted ${files[0].name} to ${ext.toUpperCase()} (${rendered.width} × ${rendered.height} px).`,
+        };
+      }
+
+      const zip = new JSZip();
+      for (const file of files) {
+        const rendered = await renderCadFileToPng(file, { theme, showGrid, format: fmt });
+        zip.file(`${file.name.replace(/\.[^.]+$/, '')}.${ext}`, rendered.blob);
+      }
+      const zipBlob = await zip.generateAsync({ type: 'blob' });
+      return {
+        blob: zipBlob,
+        filename: `cad_images_${ext}.zip`,
+        summary: `Converted ${files.length} CAD drawings into ${ext.toUpperCase()} images (ZIP).`,
+      };
+    }
+
+    case 'edit-pdf': {
+      const file = files[0];
+      const annotations = options.annotations || {};
+      const doc = await PDFDocument.load(await file.arrayBuffer(), { ignoreEncryption: true });
+      const font = await doc.embedFont(StandardFonts.Helvetica);
+      const pages = doc.getPages();
+      let totalApplied = 0;
+
+      pages.forEach((page, pageIdx) => {
+        const pageItems = annotations[pageIdx] || [];
+        if (pageItems.length === 0) return;
+        const { width, height } = page.getSize();
+
+        for (const item of pageItems) {
+          totalApplied++;
+          if (item.type === 'text' && item.text) {
+            const safeText = sanitizeWinAnsi(item.text);
+            const size = Number(item.fontSize || 16);
+            page.drawText(safeText, {
+              x: item.xNorm * width,
+              y: height - item.yNorm * height - size * 0.8,
+              size,
+              font,
+              color: hexToRgb01(item.color || '#111827'),
+            });
+          } else if (item.type === 'rect') {
+            const rx = item.xNorm * width;
+            const rw = item.wNorm * width;
+            const rh = item.hNorm * height;
+            const ry = height - (item.yNorm * height + rh);
+            page.drawRectangle({
+              x: rx,
+              y: ry,
+              width: rw,
+              height: rh,
+              color: item.fillColor ? hexToRgb01(item.fillColor) : undefined,
+              opacity: item.opacity ?? 1,
+              borderColor: item.strokeColor ? hexToRgb01(item.strokeColor) : undefined,
+              borderWidth: item.strokeWidth ?? 0,
+            });
+          } else if (item.type === 'path' && item.points?.length > 1) {
+            const color = hexToRgb01(item.color || '#E5322D');
+            const thickness = Number(item.lineWidth || 2.5);
+            for (let i = 1; i < item.points.length; i++) {
+              const p1 = item.points[i - 1];
+              const p2 = item.points[i];
+              page.drawLine({
+                start: { x: p1.xNorm * width, y: height - p1.yNorm * height },
+                end: { x: p2.xNorm * width, y: height - p2.yNorm * height },
+                thickness,
+                color,
+              });
+            }
+          }
+        }
+      });
+
+      const out = await doc.save();
+      return {
+        blob: new Blob([out], { type: 'application/pdf' }),
+        filename: `${file.name.replace(/\.pdf$/i, '')}_edited.pdf`,
+        summary: `Saved edited PDF with ${totalApplied} annotation(s) across ${pages.length} page(s).`,
       };
     }
 

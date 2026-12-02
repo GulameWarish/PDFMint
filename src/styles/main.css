@@ -955,6 +955,163 @@ button {
   color: var(--text);
 }
 
+.btn-edit-result {
+  background: #F2EBFA;
+  border: 1px solid #7B42BC;
+  color: #7B42BC;
+  border-radius: 8px;
+  padding: 11px 22px;
+  font-size: 14.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.btn-edit-result:hover {
+  background: #E9D8FD;
+}
+
+/* Interactive PDF Editor */
+.pdf-editor-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.pdf-editor-toolbar {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  box-shadow: var(--shadow);
+}
+
+.tool-btn-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ed-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 7px 11px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.ed-btn:hover:not(:disabled) {
+  border-color: #7B42BC;
+  color: #7B42BC;
+}
+
+.ed-btn.active {
+  background: #7B42BC;
+  border-color: #7B42BC;
+  color: #fff;
+}
+
+.ed-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.color-input-sm {
+  width: 34px;
+  height: 32px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px;
+  background: #fff;
+}
+
+.select-sm {
+  height: 32px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0 8px;
+  font-size: 12.5px;
+  background: #fff;
+}
+
+.page-indicator {
+  font-size: 13px;
+  font-weight: 600;
+  padding: 0 6px;
+}
+
+.pdf-stage-scroll {
+  display: flex;
+  justify-content: center;
+  overflow: auto;
+  padding: 8px;
+}
+
+.pdf-stage-frame {
+  position: relative;
+  display: inline-block;
+  box-shadow: var(--shadow-hover);
+  background: #fff;
+}
+
+.pdf-bg-canvas {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.pdf-overlay-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.floating-text-input {
+  position: absolute;
+  transform: translate(0, -50%);
+  display: flex;
+  gap: 4px;
+  background: #fff;
+  padding: 4px;
+  border-radius: 6px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+  border: 1px solid #7B42BC;
+  z-index: 10;
+}
+
+.floating-text-input input {
+  border: none;
+  outline: none;
+  font-size: 13px;
+  padding: 4px 6px;
+  min-width: 160px;
+}
+
+.floating-text-input button {
+  background: #7B42BC;
+  color: #fff;
+  border: none;
+  border-radius: 4px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
 /* Footer */
 .promo-section {
   background: var(--surface);

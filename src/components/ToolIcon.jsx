@@ -39,6 +39,8 @@ const ICON_MAP = {
   repair: Wrench,
   'cad-to-pdf': DraftingCompass,
   'cad-to-word': DraftingCompass,
+  'cad-to-image': FileImage,
+  'edit-pdf': PenTool,
   'pdf-to-word': FileText,
 };
 

@@ -12,8 +12,10 @@ import {
   Loader2,
   AlertCircle,
   Sparkles,
+  PenTool,
 } from 'lucide-react';
 import ToolIcon from './ToolIcon';
+import PdfEditorCanvas from './PdfEditorCanvas';
 import {
   formatBytes,
   getPdfInfo,
@@ -48,7 +50,7 @@ function createSampleDxfFile() {
   return new File([dxf], 'sample_floor_plan.dxf', { type: 'application/dxf' });
 }
 
-export default function ToolWorkspace({ tool, onBack }) {
+export default function ToolWorkspace({ tool, initialFile, onConsumeInitialFile, onEditPdf, onBack }) {
   const [files, setFiles] = useState([]);
   const [dragging, setDragging] = useState(false);
   const [processing, setProcessing] = useState(false);
@@ -72,6 +74,8 @@ export default function ToolWorkspace({ tool, onBack }) {
   const [htmlText, setHtmlText] = useState('');
   const [cadTheme, setCadTheme] = useState('paper');
   const [cadGrid, setCadGrid] = useState(true);
+  const [imageFormat, setImageFormat] = useState('png');
+  const [annotations, setAnnotations] = useState({});
 
   // Page thumbnails for remove / extract / organize
   const [pageThumbs, setPageThumbs] = useState([]);
@@ -109,16 +113,25 @@ export default function ToolWorkspace({ tool, onBack }) {
     setSelectedPages([]);
     setPageOrder([]);
     setHasSignature(false);
+    setAnnotations({});
   }, [tool.id]);
 
-  // Re-render DXF previews when CAD theme/grid changes
   useEffect(() => {
-    if ((tool.id === 'cad-to-pdf' || tool.id === 'cad-to-word') && files.length > 0) {
+    if (initialFile) {
+      loadFiles([initialFile]);
+      onConsumeInitialFile?.();
+    }
+  }, [initialFile]);
+
+  // Re-render DXF/DWG previews when CAD theme/grid changes
+  useEffect(() => {
+    if (['cad-to-pdf', 'cad-to-word', 'cad-to-image'].includes(tool.id) && files.length > 0) {
       let cancelled = false;
       (async () => {
         const updated = await Promise.all(
           files.map(async (item) => {
-            if (item.file.name.toLowerCase().endsWith('.dxf')) {
+            const lower = item.file.name.toLowerCase();
+            if (lower.endsWith('.dxf') || lower.endsWith('.dwg')) {
               const rendered = await renderCadFileToPng(item.file, {
                 theme: cadTheme,
                 showGrid: cadGrid,
@@ -140,13 +153,6 @@ export default function ToolWorkspace({ tool, onBack }) {
 
   const isFileAccepted = (file) => {
     const ext = `.${file.name.split('.').pop().toLowerCase()}`;
-    if (ext === '.dwg') {
-      return {
-        ok: false,
-        reason:
-          'Binary .DWG files cannot be parsed directly in the browser. Please export as .DXF or a CAD image (PNG, JPG, SVG).',
-      };
-    }
     const rules = (tool.accept || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
     if (rules.length === 0) return { ok: true };
     const mime = (file.type || '').toLowerCase();
@@ -198,7 +204,7 @@ export default function ToolWorkspace({ tool, onBack }) {
             const info = await getPdfInfo(file);
             thumbnail = info.thumbnail;
             numPages = info.numPages;
-          } else if (lower.endsWith('.dxf')) {
+          } else if (lower.endsWith('.dxf') || lower.endsWith('.dwg')) {
             const rendered = await renderCadFileToPng(file, {
               theme: cadTheme,
               showGrid: cadGrid,
@@ -362,6 +368,8 @@ export default function ToolWorkspace({ tool, onBack }) {
           htmlText,
           cadTheme,
           cadGrid,
+          imageFormat,
+          annotations,
           selectedPages,
           pageOrder,
           signatureDataUrl,
@@ -404,6 +412,18 @@ export default function ToolWorkspace({ tool, onBack }) {
             <a href={result.url} download={result.filename} className="btn-primary-lg">
               <Download size={20} /> Download {result.filename.split('.').pop().toUpperCase()}
             </a>
+            {result.filename.toLowerCase().endsWith('.pdf') && tool.id !== 'edit-pdf' && onEditPdf && (
+              <button
+                type="button"
+                className="btn-edit-result"
+                onClick={() => {
+                  const pdfFile = new File([result.blob], result.filename, { type: 'application/pdf' });
+                  onEditPdf(pdfFile);
+                }}
+              >
+                <PenTool size={16} /> Edit this PDF directly →
+              </button>
+            )}
             <button
               type="button"
               className="btn-secondary-lg"
@@ -446,7 +466,7 @@ export default function ToolWorkspace({ tool, onBack }) {
           >
             <Upload size={22} />
             {tool.id.startsWith('cad')
-              ? 'Select CAD (.dxf) or Image files'
+              ? 'Select CAD (.dwg, .dxf) or Image files'
               : tool.id === 'jpg-to-pdf'
               ? 'Select JPG / PNG images'
               : 'Select PDF files'}
@@ -454,7 +474,7 @@ export default function ToolWorkspace({ tool, onBack }) {
 
           <p className="upload-drop-hint">or drop files here</p>
 
-          {(tool.id === 'cad-to-pdf' || tool.id === 'cad-to-word') && (
+          {tool.id.startsWith('cad') && (
             <button
               type="button"
               className="btn-sample-cad"
@@ -507,6 +527,12 @@ export default function ToolWorkspace({ tool, onBack }) {
                   <p className="loaded-file-note">Loaded file: {files[0].file.name}</p>
                 )}
               </div>
+            ) : tool.id === 'edit-pdf' && files[0] ? (
+              <PdfEditorCanvas
+                file={files[0].file}
+                annotations={annotations}
+                setAnnotations={setAnnotations}
+              />
             ) : ['remove-pages', 'extract-pages'].includes(tool.id) ? (
               <div>
                 <div className="canvas-toolbar">
@@ -879,10 +905,10 @@ export default function ToolWorkspace({ tool, onBack }) {
                 </div>
               )}
 
-              {(tool.id === 'cad-to-pdf' || tool.id === 'cad-to-word') && (
+              {tool.id.startsWith('cad') && (
                 <>
                   <div className="option-group">
-                    <label className="option-label">CAD Render Style (DXF)</label>
+                    <label className="option-label">CAD Render Style (DWG / DXF)</label>
                     <select
                       className="text-input"
                       value={cadTheme}
@@ -893,6 +919,19 @@ export default function ToolWorkspace({ tool, onBack }) {
                       <option value="dark">AutoCAD Dark (Cyan Lines)</option>
                     </select>
                   </div>
+                  {tool.id === 'cad-to-image' && (
+                    <div className="option-group">
+                      <label className="option-label">Output Image Format</label>
+                      <select
+                        className="text-input"
+                        value={imageFormat}
+                        onChange={(e) => setImageFormat(e.target.value)}
+                      >
+                        <option value="png">PNG (Lossless)</option>
+                        <option value="jpeg">JPG (Compact)</option>
+                      </select>
+                    </div>
+                  )}
                   <label className="checkbox-row">
                     <input
                       type="checkbox"
@@ -902,9 +941,15 @@ export default function ToolWorkspace({ tool, onBack }) {
                     <span>Include CAD Grid Lines</span>
                   </label>
                   <p className="sidebar-info">
-                    Supports AutoCAD <strong>.DXF</strong> vector drawings as well as CAD images (<strong>PNG, JPG, SVG</strong>).
+                    Supports binary AutoCAD <strong>.DWG</strong>, <strong>.DXF</strong> vector drawings, and CAD images (<strong>PNG, JPG, SVG</strong>).
                   </p>
                 </>
+              )}
+
+              {tool.id === 'edit-pdf' && (
+                <p className="sidebar-info">
+                  Use the toolbar above the page to <strong>Add Text</strong>, <strong>Draw</strong>, <strong>Highlight</strong>, or <strong>White-out</strong> areas directly on your PDF, then click <strong>Edit PDF →</strong> to save.
+                </p>
               )}
 
               {tool.id === 'pdf-to-word' && (

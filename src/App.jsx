@@ -8,6 +8,7 @@ import { TOOLS, TOOL_MAP, CATEGORIES } from './data/tools';
 
 export default function App() {
   const [activeToolId, setActiveToolId] = useState(null);
+  const [pendingPdfFile, setPendingPdfFile] = useState(null);
   const [activeCategory, setActiveCategory] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -41,7 +42,20 @@ export default function App() {
 
       <main className="main-content">
         {activeTool ? (
-          <ToolWorkspace tool={activeTool} onBack={() => setActiveToolId(null)} />
+          <ToolWorkspace
+            tool={activeTool}
+            initialFile={pendingPdfFile}
+            onConsumeInitialFile={() => setPendingPdfFile(null)}
+            onEditPdf={(pdfFile) => {
+              setPendingPdfFile(pdfFile);
+              setActiveToolId('edit-pdf');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onBack={() => {
+              setPendingPdfFile(null);
+              setActiveToolId(null);
+            }}
+          />
         ) : (
           <>
             <section className="hero-section">

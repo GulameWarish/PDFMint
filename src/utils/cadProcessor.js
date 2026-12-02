@@ -16,6 +16,19 @@ const THEMES = {
   dark: { bg: '#181A20', defaultStroke: '#38BDF8', grid: 'rgba(255,255,255,0.05)' },
 };
 
+let libreDwgPromise = null;
+
+async function getLibreDwg() {
+  if (!libreDwgPromise) {
+    libreDwgPromise = (async () => {
+      const { LibreDwg } = await import('@mlightcad/libredwg-web');
+      const base = (import.meta.env.BASE_URL || '/').replace(/\/?$/, '/');
+      return await LibreDwg.create(`${base}wasm/`);
+    })();
+  }
+  return libreDwgPromise;
+}
+
 /**
  * Lightweight ASCII DXF parser for ENTITIES section.
  */
@@ -139,6 +152,113 @@ export function parseDxfEntities(dxfText) {
   return entities;
 }
 
+function mapDwgEntity(ent) {
+  if (!ent || !ent.type) return null;
+  const colorIndex = ent.colorIndex ?? 7;
+
+  switch (ent.type) {
+    case 'LINE':
+      return {
+        type: 'LINE',
+        x1: ent.startPoint?.x ?? 0,
+        y1: ent.startPoint?.y ?? 0,
+        x2: ent.endPoint?.x ?? 0,
+        y2: ent.endPoint?.y ?? 0,
+        colorIndex,
+      };
+    case 'CIRCLE':
+      return {
+        type: 'CIRCLE',
+        x: ent.center?.x ?? 0,
+        y: ent.center?.y ?? 0,
+        r: ent.radius ?? 0,
+        colorIndex,
+      };
+    case 'ARC': {
+      // LibreDWG angles are in radians; convert to degrees for unified renderer
+      const toDeg = (rad) => ((rad || 0) * 180) / Math.PI;
+      return {
+        type: 'ARC',
+        x: ent.center?.x ?? 0,
+        y: ent.center?.y ?? 0,
+        r: ent.radius ?? 0,
+        startAngle: toDeg(ent.startAngle),
+        endAngle: toDeg(ent.endAngle),
+        colorIndex,
+      };
+    }
+    case 'LWPOLYLINE':
+    case 'POLYLINE':
+    case '2D_POLYLINE':
+    case '3D_POLYLINE':
+      return {
+        type: 'LWPOLYLINE',
+        points: (ent.vertices || []).map((v) => ({ x: v.x ?? 0, y: v.y ?? 0 })),
+        closed: Boolean((ent.flag ?? 0) & 1 || ent.closed),
+        colorIndex,
+      };
+    case 'SPLINE':
+      return {
+        type: 'SPLINE',
+        points: (ent.fitPoints?.length ? ent.fitPoints : ent.controlPoints || []).map((v) => ({
+          x: v.x ?? 0,
+          y: v.y ?? 0,
+        })),
+        colorIndex,
+      };
+    case 'ELLIPSE':
+      return {
+        type: 'ELLIPSE',
+        x: ent.center?.x ?? 0,
+        y: ent.center?.y ?? 0,
+        x2: ent.majorAxisEndPoint?.x ?? 10,
+        y2: ent.majorAxisEndPoint?.y ?? 0,
+        ratio: ent.axisRatio ?? 0.5,
+        colorIndex,
+      };
+    case 'TEXT':
+    case 'MTEXT':
+      return {
+        type: ent.type,
+        x: ent.startPoint?.x ?? ent.insertionPoint?.x ?? ent.position?.x ?? 0,
+        y: ent.startPoint?.y ?? ent.insertionPoint?.y ?? ent.position?.y ?? 0,
+        height: ent.textHeight ?? ent.height ?? 3,
+        text: ent.text ?? ent.contents ?? '',
+        colorIndex,
+      };
+    case 'POINT':
+      return {
+        type: 'POINT',
+        x: ent.position?.x ?? 0,
+        y: ent.position?.y ?? 0,
+        colorIndex,
+      };
+    default:
+      return null;
+  }
+}
+
+export async function parseDwgEntities(arrayBuffer) {
+  const { Dwg_File_Type } = await import('@mlightcad/libredwg-web');
+  const libredwg = await getLibreDwg();
+  const dwg = libredwg.dwg_read_data(arrayBuffer, Dwg_File_Type.DWG);
+  if (!dwg) {
+    throw new Error('Could not parse this binary .DWG file. It may be corrupted or an unsupported version.');
+  }
+  try {
+    const db = libredwg.convert(dwg);
+    const rawEntities = db?.entities || [];
+    const mapped = [];
+    for (const ent of rawEntities) {
+      const m = mapDwgEntity(ent);
+      if (m) mapped.push(m);
+    }
+    return mapped;
+  } finally {
+    libredwg.dwg_free(dwg);
+  }
+}
+
 function computeBounds(entities) {
   let minX = Infinity;
   let minY = Infinity;
@@ -178,8 +298,10 @@ function computeBounds(entities) {
   return { minX, minY, maxX, maxY };
 }
 
-export function renderDxfToCanvas(dxfText, { width = 1600, height = 1130, theme = 'paper', showGrid = true } = {}) {
-  const entities = parseDxfEntities(dxfText);
+export function renderEntitiesToCanvas(
+  entities,
+  { width = 1600, height = 1130, theme = 'paper', showGrid = true } = {}
+) {
   const bounds = computeBounds(entities);
   const palette = THEMES[theme] || THEMES.paper;
 
@@ -279,26 +401,43 @@ export function renderDxfToCanvas(dxfText, { width = 1600, height = 1130, theme 
 
 export async function renderCadFileToPng(file, options = {}) {
   const ext = file.name.split('.').pop().toLowerCase();
+  const mimeType = options.format === 'jpeg' ? 'image/jpeg' : 'image/png';
 
   if (ext === 'dwg') {
-    throw new Error(
-      'Binary .DWG files cannot be parsed directly in the browser. Please export your CAD file as .DXF or a CAD image (PNG, JPG, SVG).'
-    );
+    const buffer = await file.arrayBuffer();
+    const entities = await parseDwgEntities(buffer);
+    const { canvas, entityCount } = renderEntitiesToCanvas(entities, options);
+    const blob = await new Promise((res) => canvas.toBlob(res, mimeType, 0.94));
+    if (!blob) throw new Error('Failed to render DWG drawing to image.');
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    return {
+      blob,
+      bytes,
+      width: canvas.width,
+      height: canvas.height,
+      dataUrl: canvas.toDataURL(mimeType, 0.94),
+      entityCount,
+      isVectorCad: true,
+      cadFormat: 'DWG',
+    };
   }
 
   if (ext === 'dxf') {
     const text = await file.text();
-    const { canvas, entityCount } = renderDxfToCanvas(text, options);
-    const blob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
+    const entities = parseDxfEntities(text);
+    const { canvas, entityCount } = renderEntitiesToCanvas(entities, options);
+    const blob = await new Promise((res) => canvas.toBlob(res, mimeType, 0.94));
     if (!blob) throw new Error('Failed to render DXF drawing to image.');
     const bytes = new Uint8Array(await blob.arrayBuffer());
     return {
+      blob,
       bytes,
       width: canvas.width,
       height: canvas.height,
-      dataUrl: canvas.toDataURL('image/png'),
+      dataUrl: canvas.toDataURL(mimeType, 0.94),
       entityCount,
-      isDxf: true,
+      isVectorCad: true,
+      cadFormat: 'DXF',
     };
   }
 
@@ -319,15 +458,17 @@ export async function renderCadFileToPng(file, options = {}) {
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
-    if (!blob) throw new Error(`Failed to encode "${file.name}" as PNG.`);
+    const blob = await new Promise((res) => canvas.toBlob(res, mimeType, 0.94));
+    if (!blob) throw new Error(`Failed to encode "${file.name}".`);
     const bytes = new Uint8Array(await blob.arrayBuffer());
     return {
+      blob,
       bytes,
       width: canvas.width,
       height: canvas.height,
-      dataUrl: canvas.toDataURL('image/png'),
-      isDxf: false,
+      dataUrl: canvas.toDataURL(mimeType, 0.94),
+      isVectorCad: false,
+      cadFormat: ext.toUpperCase(),
     };
   } finally {
     URL.revokeObjectURL(url);
