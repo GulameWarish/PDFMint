@@ -444,8 +444,9 @@ async function svgStringToCanvas(svgString, { width = 2400, height = 1700, theme
     }
   }
 
-  // Adapt white/black strokes so lines are always visible against the chosen theme background
+  // Adapt white/black strokes and escape any unescaped XML ampersands from CAD text
   let adaptedSvg = svgString
+    .replace(/&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)/g, '&amp;')
     .replace(/width="100%"\s+height="100%"/, `width="${targetW}" height="${targetH}"`);
 
   if (theme === 'paper') {
@@ -684,8 +685,13 @@ export async function renderCadFileToPng(file, options = {}) {
     let finalCount = entityCount;
 
     if (hasValidViewBox) {
-      canvas = await svgStringToCanvas(svg, options);
-    } else {
+      try {
+        canvas = await svgStringToCanvas(svg, options);
+      } catch {
+        canvas = null;
+      }
+    }
+    if (!canvas) {
       const blockMap = new Map();
       for (const b of db?.tables?.BLOCK_RECORD?.entries || []) {
         if (b?.name) blockMap.set(b.name, b);
