@@ -339,7 +339,7 @@ function mapDwgEntities(rawEntities, blockMap, outList, tf = { tx: 0, ty: 0, sx:
   }
 }
 
-export async function parseDwgEntities(arrayBuffer) {
+export async function renderDwgToSvg(arrayBuffer) {
   const { Dwg_File_Type } = await import('@mlightcad/libredwg-web');
   const libredwg = await getLibreDwg();
   const dwg = libredwg.dwg_read_data(arrayBuffer, Dwg_File_Type.DWG);
@@ -348,18 +348,90 @@ export async function parseDwgEntities(arrayBuffer) {
   }
   try {
     const db = libredwg.convert(dwg);
-    const blockMap = new Map();
-    const blockEntries = db?.tables?.BLOCK_RECORD?.entries || [];
-    for (const b of blockEntries) {
-      if (b?.name) {
-        blockMap.set(b.name, b);
-      }
-    }
-    const outList = [];
-    mapDwgEntities(db?.entities || [], blockMap, outList);
-    return outList;
+    const svg = libredwg.dwg_to_svg(db);
+    const entityCount = (db?.entities?.length || 0);
+    return { svg, db, entityCount };
   } finally {
     libredwg.dwg_free(dwg);
+  }
+}
+
+async function svgStringToCanvas(svgString, { width = 2400, height = 1700, theme = 'paper', showGrid = true } = {}) {
+  const palette = THEMES[theme] || THEMES.paper;
+
+  // Parse viewBox to preserve aspect ratio and set explicit pixel dimensions
+  const vbMatch = svgString.match(/viewBox="([^"]+)"/);
+  let targetW = width;
+  let targetH = height;
+  if (vbMatch) {
+    const parts = vbMatch[1].trim().split(/\s+/).map(Number);
+    if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
+      const ratio = parts[2] / parts[3];
+      if (ratio >= width / height) {
+        targetW = width;
+        targetH = Math.max(400, Math.round(width / ratio));
+      } else {
+        targetH = height;
+        targetW = Math.max(400, Math.round(height * ratio));
+      }
+    }
+  }
+
+  // Adapt white/black strokes so lines are always visible against the chosen theme background
+  let adaptedSvg = svgString
+    .replace(/width="100%"\s+height="100%"/, `width="${targetW}" height="${targetH}"`);
+
+  if (theme === 'paper') {
+    adaptedSvg = adaptedSvg
+      .replace(/stroke="#ffffff"/gi, 'stroke="#111827"')
+      .replace(/stroke="#fff"/gi, 'stroke="#111827"')
+      .replace(/fill="#ffffff"/gi, 'fill="#111827"');
+  } else {
+    adaptedSvg = adaptedSvg
+      .replace(/stroke="#000000"/gi, `stroke="${palette.defaultStroke}"`)
+      .replace(/stroke="#000"/gi, `stroke="${palette.defaultStroke}"`)
+      .replace(/fill="#000000"/gi, `fill="${palette.defaultStroke}"`);
+  }
+
+  const svgBlob = new Blob([adaptedSvg], { type: 'image/svg+xml;charset=utf-8' });
+  const url = URL.createObjectURL(svgBlob);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error('Failed to rasterize DWG SVG output.'));
+      image.src = url;
+    });
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = palette.bg;
+    ctx.fillRect(0, 0, targetW, targetH);
+
+    if (showGrid) {
+      ctx.strokeStyle = palette.grid;
+      ctx.lineWidth = 1;
+      const step = 40;
+      for (let gx = 0; gx < targetW; gx += step) {
+        ctx.beginPath();
+        ctx.moveTo(gx, 0);
+        ctx.lineTo(gx, targetH);
+        ctx.stroke();
+      }
+      for (let gy = 0; gy < targetH; gy += step) {
+        ctx.beginPath();
+        ctx.moveTo(0, gy);
+        ctx.lineTo(targetW, gy);
+        ctx.stroke();
+      }
+    }
+
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+    return canvas;
+  } finally {
+    URL.revokeObjectURL(url);
   }
 }
 
@@ -539,8 +611,25 @@ export async function renderCadFileToPng(file, options = {}) {
 
   if (ext === 'dwg') {
     const buffer = await file.arrayBuffer();
-    const entities = await parseDwgEntities(buffer);
-    const { canvas, entityCount } = renderEntitiesToCanvas(entities, options);
+    const { svg, db, entityCount } = await renderDwgToSvg(buffer);
+    const hasValidViewBox = svg && !svg.includes('viewBox="0 0 0 0"');
+    let canvas;
+    let finalCount = entityCount;
+
+    if (hasValidViewBox) {
+      canvas = await svgStringToCanvas(svg, options);
+    } else {
+      const blockMap = new Map();
+      for (const b of db?.tables?.BLOCK_RECORD?.entries || []) {
+        if (b?.name) blockMap.set(b.name, b);
+      }
+      const entities = [];
+      mapDwgEntities(db?.entities || [], blockMap, entities);
+      const rendered = renderEntitiesToCanvas(entities, options);
+      canvas = rendered.canvas;
+      finalCount = rendered.entityCount;
+    }
+
     const blob = await new Promise((res) => canvas.toBlob(res, mimeType, 0.94));
     if (!blob) throw new Error('Failed to render DWG drawing to image.');
     const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -550,7 +639,7 @@ export async function renderCadFileToPng(file, options = {}) {
       width: canvas.width,
       height: canvas.height,
       dataUrl: canvas.toDataURL(mimeType, 0.94),
-      entityCount,
+      entityCount: finalCount,
       isVectorCad: true,
       cadFormat: 'DWG',
     };
