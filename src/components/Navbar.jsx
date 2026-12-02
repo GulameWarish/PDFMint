@@ -3,7 +3,7 @@ import { ChevronDown, Heart, Menu, X } from 'lucide-react';
 import { TOOLS, CATEGORIES } from '../data/tools';
 import ToolIcon from './ToolIcon';
 
-export default function Navbar({ activeToolId, onSelectTool, onGoHome, onOpenAuth }) {
+export default function Navbar({ activeToolId, onSelectTool, onGoHome }) {
   const [megaOpen, setMegaOpen] = useState(false);
   const [convertOpen, setConvertOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -116,12 +116,6 @@ export default function Navbar({ activeToolId, onSelectTool, onGoHome, onOpenAut
         </div>
 
         <div className="navbar-right">
-          <button type="button" className="btn-login" onClick={() => onOpenAuth('login')}>
-            Login
-          </button>
-          <button type="button" className="btn-signup" onClick={() => onOpenAuth('signup')}>
-            Sign up
-          </button>
           <button
             type="button"
             className="mobile-menu-btn"

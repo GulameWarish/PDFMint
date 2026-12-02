@@ -10,7 +10,6 @@ export default function App() {
   const [activeToolId, setActiveToolId] = useState(null);
   const [activeCategory, setActiveCategory] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
-  const [authModal, setAuthModal] = useState(null); // 'login' | 'signup' | null
 
   const filteredTools = useMemo(() => {
     return TOOLS.filter((t) => {
@@ -38,7 +37,6 @@ export default function App() {
           setActiveToolId(null);
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
-        onOpenAuth={(mode) => setAuthModal(mode)}
       />
 
       <main className="main-content">
@@ -122,32 +120,6 @@ export default function App() {
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
         />
-      )}
-
-      {authModal && (
-        <div className="modal-backdrop" onClick={() => setAuthModal(null)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <button type="button" className="modal-close" onClick={() => setAuthModal(null)}>
-              <X size={20} />
-            </button>
-            <h2>{authModal === 'login' ? 'Login to your account' : 'Create new account'}</h2>
-            <p className="modal-sub">
-              All PDF & CAD tools work 100% free without an account. Sign in to save preferences.
-            </p>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                setAuthModal(null);
-              }}
-            >
-              <input type="email" className="text-input" placeholder="Email address" required />
-              <input type="password" className="text-input" placeholder="Password" required />
-              <button type="submit" className="btn-process">
-                {authModal === 'login' ? 'Log in' : 'Sign up'}
-              </button>
-            </form>
-          </div>
-        </div>
       )}
     </div>
   );
