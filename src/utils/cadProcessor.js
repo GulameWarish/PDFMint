@@ -397,7 +397,7 @@ function computeRobustDwgViewBox(db) {
   };
 }
 
-export async function renderDwgToSvg(arrayBuffer) {
+export async function renderDwgToSvg(arrayBuffer, { lineWeight = 'normal' } = {}) {
   const { Dwg_File_Type } = await import('@mlightcad/libredwg-web');
   const libredwg = await getLibreDwg();
   const dwg = libredwg.dwg_read_data(arrayBuffer, Dwg_File_Type.DWG);
@@ -408,12 +408,13 @@ export async function renderDwgToSvg(arrayBuffer) {
     const db = libredwg.convert(dwg);
     let svg = libredwg.dwg_to_svg(db);
     const robustVb = computeRobustDwgViewBox(db);
+    const weightFactor = lineWeight === 'thin' ? 0.0004 : lineWeight === 'bold' ? 0.0014 : 0.0007;
     if (robustVb && svg) {
       svg = svg.replace(
         /viewBox="[^"]+"/,
         `viewBox="${robustVb.x} ${robustVb.y} ${robustVb.width} ${robustVb.height}"`
       );
-      const strokeW = Math.max(robustVb.width, robustVb.height) * 0.0007;
+      const strokeW = Math.max(robustVb.width, robustVb.height) * weightFactor;
       svg = svg.replace(/stroke-width="0\.1%"/, `stroke-width="${strokeW}"`);
     }
     const entityCount = db?.entities?.length || 0;
@@ -444,8 +445,9 @@ async function svgStringToCanvas(svgString, { width = 2400, height = 1700, theme
     }
   }
 
-  // Adapt white/black strokes and escape any unescaped XML ampersands from CAD text
+  // Strip control chars, escape unescaped XML ampersands, and adapt stroke colors
   let adaptedSvg = svgString
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '')
     .replace(/&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)/g, '&amp;')
     .replace(/width="100%"\s+height="100%"/, `width="${targetW}" height="${targetH}"`);
 
@@ -679,7 +681,7 @@ export async function renderCadFileToPng(file, options = {}) {
 
   if (ext === 'dwg') {
     const buffer = await file.arrayBuffer();
-    const { svg, db, entityCount } = await renderDwgToSvg(buffer);
+    const { svg, db, entityCount } = await renderDwgToSvg(buffer, options);
     const hasValidViewBox = svg && !svg.includes('viewBox="0 0 0 0"');
     let canvas;
     let finalCount = entityCount;

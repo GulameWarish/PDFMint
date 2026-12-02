@@ -37,9 +37,24 @@ export function parsePageRange(rangeStr, totalPages) {
   return Array.from(pages).sort((a, b) => a - b);
 }
 
+async function closePdfDoc(pdf, loadingTask) {
+  try {
+    if (loadingTask && typeof loadingTask.destroy === 'function') {
+      await loadingTask.destroy();
+    } else if (pdf && typeof pdf.destroy === 'function') {
+      await pdf.destroy();
+    } else if (pdf && typeof pdf.cleanup === 'function') {
+      await pdf.cleanup();
+    }
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
 export async function getPdfInfo(file) {
   const bytes = new Uint8Array(await file.arrayBuffer());
-  const pdf = await pdfjsLib.getDocument({ data: bytes }).promise;
+  const loadingTask = pdfjsLib.getDocument({ data: bytes });
+  const pdf = await loadingTask.promise;
   try {
     const page = await pdf.getPage(1);
     const viewport = page.getViewport({ scale: 0.4 });
@@ -53,13 +68,14 @@ export async function getPdfInfo(file) {
       thumbnail: canvas.toDataURL('image/png'),
     };
   } finally {
-    await pdf.destroy();
+    await closePdfDoc(pdf, loadingTask);
   }
 }
 
 export async function getPdfAllThumbnails(file, maxThumbPages = 60) {
   const bytes = new Uint8Array(await file.arrayBuffer());
-  const pdf = await pdfjsLib.getDocument({ data: bytes }).promise;
+  const loadingTask = pdfjsLib.getDocument({ data: bytes });
+  const pdf = await loadingTask.promise;
   try {
     const thumbs = [];
     for (let i = 1; i <= pdf.numPages; i++) {
@@ -86,7 +102,7 @@ export async function getPdfAllThumbnails(file, maxThumbPages = 60) {
     }
     return { numPages: pdf.numPages, thumbs };
   } finally {
-    await pdf.destroy();
+    await closePdfDoc(pdf, loadingTask);
   }
 }
 
@@ -185,7 +201,8 @@ export async function processTool(toolId, files, options = {}) {
       // Rasterize-compress for strong reduction
       const scale = level === 'extreme' ? 1.0 : 1.4;
       const quality = level === 'extreme' ? 0.52 : 0.74;
-      const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(bytes) }).promise;
+      const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(bytes) });
+      const pdf = await loadingTask.promise;
       const outDoc = await PDFDocument.create();
 
       try {
@@ -205,7 +222,7 @@ export async function processTool(toolId, files, options = {}) {
           newPage.drawImage(img, { x: 0, y: 0, width: origVp.width, height: origVp.height });
         }
       } finally {
-        await pdf.destroy();
+        await closePdfDoc(pdf, loadingTask);
       }
       const out = await outDoc.save({ useObjectStreams: true });
       const savedPct = Math.max(0, Math.round((1 - out.byteLength / file.size) * 100));
@@ -219,7 +236,8 @@ export async function processTool(toolId, files, options = {}) {
     case 'pdf-to-jpg': {
       const file = files[0];
       const bytes = new Uint8Array(await file.arrayBuffer());
-      const pdf = await pdfjsLib.getDocument({ data: bytes }).promise;
+      const loadingTask = pdfjsLib.getDocument({ data: bytes });
+      const pdf = await loadingTask.promise;
       const scale = options.dpi === 'high' ? 2.2 : 1.5;
 
       try {
@@ -257,7 +275,7 @@ export async function processTool(toolId, files, options = {}) {
           summary: `Converted ${pdf.numPages} PDF pages to JPG images (ZIP).`,
         };
       } finally {
-        await pdf.destroy();
+        await closePdfDoc(pdf, loadingTask);
       }
     }
 
@@ -623,15 +641,27 @@ export async function processTool(toolId, files, options = {}) {
       const doc = await PDFDocument.create();
       const theme = options.cadTheme || 'paper';
       const showGrid = options.cadGrid !== false;
+      const lineWeight = options.cadLineWeight || 'normal';
+      const resPx = options.cadResolution === 'ultra' ? { width: 3200, height: 2260 } : { width: 2200, height: 1555 };
+      const pageSizeOpt = options.cadPageSize || 'auto';
 
       for (const file of files) {
-        const rendered = await renderCadFileToPng(file, { theme, showGrid });
+        const rendered = await renderCadFileToPng(file, {
+          theme,
+          showGrid,
+          lineWeight,
+          ...resPx,
+        });
         const img = await doc.embedPng(rendered.bytes);
         const isLand = rendered.width >= rendered.height;
-        const pageW = isLand ? 841.89 : 595.28;
-        const pageH = isLand ? 595.28 : 841.89;
+        let pageW = isLand ? 841.89 : 595.28;
+        let pageH = isLand ? 595.28 : 841.89;
+        if (pageSizeOpt === 'a3') {
+          pageW = isLand ? 1190.55 : 841.89;
+          pageH = isLand ? 841.89 : 1190.55;
+        }
         const page = doc.addPage([pageW, pageH]);
-        const margin = 24;
+        const margin = 20;
         const scale = Math.min((pageW - margin * 2) / img.width, (pageH - margin * 2) / img.height);
         const w = img.width * scale;
         const h = img.height * scale;
@@ -654,10 +684,17 @@ export async function processTool(toolId, files, options = {}) {
     case 'cad-to-word': {
       const theme = options.cadTheme || 'paper';
       const showGrid = options.cadGrid !== false;
+      const lineWeight = options.cadLineWeight || 'normal';
+      const resPx = options.cadResolution === 'ultra' ? { width: 3200, height: 2260 } : { width: 2200, height: 1555 };
       const sections = [];
 
       for (const file of files) {
-        const rendered = await renderCadFileToPng(file, { theme, showGrid });
+        const rendered = await renderCadFileToPng(file, {
+          theme,
+          showGrid,
+          lineWeight,
+          ...resPx,
+        });
         sections.push({
           heading: `CAD Drawing: ${file.name}`,
           paragraphs: [
@@ -685,11 +722,19 @@ export async function processTool(toolId, files, options = {}) {
     case 'cad-to-image': {
       const theme = options.cadTheme || 'paper';
       const showGrid = options.cadGrid !== false;
+      const lineWeight = options.cadLineWeight || 'normal';
+      const resPx = options.cadResolution === 'ultra' ? { width: 3200, height: 2260 } : { width: 2200, height: 1555 };
       const fmt = options.imageFormat === 'jpeg' ? 'jpeg' : 'png';
       const ext = fmt === 'jpeg' ? 'jpg' : 'png';
 
       if (files.length === 1) {
-        const rendered = await renderCadFileToPng(files[0], { theme, showGrid, format: fmt });
+        const rendered = await renderCadFileToPng(files[0], {
+          theme,
+          showGrid,
+          lineWeight,
+          ...resPx,
+          format: fmt,
+        });
         return {
           blob: rendered.blob,
           filename: `${files[0].name.replace(/\.[^.]+$/, '')}.${ext}`,
@@ -699,7 +744,13 @@ export async function processTool(toolId, files, options = {}) {
 
       const zip = new JSZip();
       for (const file of files) {
-        const rendered = await renderCadFileToPng(file, { theme, showGrid, format: fmt });
+        const rendered = await renderCadFileToPng(file, {
+          theme,
+          showGrid,
+          lineWeight,
+          ...resPx,
+          format: fmt,
+        });
         zip.file(`${file.name.replace(/\.[^.]+$/, '')}.${ext}`, rendered.blob);
       }
       const zipBlob = await zip.generateAsync({ type: 'blob' });
@@ -778,7 +829,8 @@ export async function processTool(toolId, files, options = {}) {
     case 'pdf-to-word': {
       const file = files[0];
       const bytes = new Uint8Array(await file.arrayBuffer());
-      const pdf = await pdfjsLib.getDocument({ data: bytes }).promise;
+      const loadingTask = pdfjsLib.getDocument({ data: bytes });
+      const pdf = await loadingTask.promise;
       const sections = [];
 
       try {
@@ -809,7 +861,7 @@ export async function processTool(toolId, files, options = {}) {
           });
         }
       } finally {
-        await pdf.destroy();
+        await closePdfDoc(pdf, loadingTask);
       }
 
       const docxBlob = await buildDocxBlob(sections);

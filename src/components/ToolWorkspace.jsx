@@ -74,6 +74,9 @@ export default function ToolWorkspace({ tool, initialFile, onConsumeInitialFile,
   const [htmlText, setHtmlText] = useState('');
   const [cadTheme, setCadTheme] = useState('paper');
   const [cadGrid, setCadGrid] = useState(true);
+  const [cadLineWeight, setCadLineWeight] = useState('normal');
+  const [cadResolution, setCadResolution] = useState('standard');
+  const [cadPageSize, setCadPageSize] = useState('auto');
   const [imageFormat, setImageFormat] = useState('png');
   const [annotations, setAnnotations] = useState({});
 
@@ -135,10 +138,11 @@ export default function ToolWorkspace({ tool, initialFile, onConsumeInitialFile,
               const rendered = await renderCadFileToPng(item.file, {
                 theme: cadTheme,
                 showGrid: cadGrid,
+                lineWeight: cadLineWeight,
                 width: 800,
                 height: 565,
               });
-              return { ...item, thumbnail: rendered.dataUrl };
+              return { ...item, thumbnail: rendered.dataUrl, cadStats: rendered.entityCount };
             }
             return item;
           })
@@ -149,7 +153,7 @@ export default function ToolWorkspace({ tool, initialFile, onConsumeInitialFile,
         cancelled = true;
       };
     }
-  }, [cadTheme, cadGrid]);
+  }, [cadTheme, cadGrid, cadLineWeight]);
 
   const isFileAccepted = (file) => {
     const ext = `.${file.name.split('.').pop().toLowerCase()}`;
@@ -198,6 +202,7 @@ export default function ToolWorkspace({ tool, initialFile, onConsumeInitialFile,
         const lower = file.name.toLowerCase();
         let thumbnail = null;
         let numPages = null;
+        let cadStats = null;
 
         try {
           if (lower.endsWith('.pdf') || file.type === 'application/pdf') {
@@ -208,10 +213,12 @@ export default function ToolWorkspace({ tool, initialFile, onConsumeInitialFile,
             const rendered = await renderCadFileToPng(file, {
               theme: cadTheme,
               showGrid: cadGrid,
+              lineWeight: cadLineWeight,
               width: 800,
               height: 565,
             });
             thumbnail = rendered.dataUrl;
+            cadStats = rendered.entityCount;
           } else if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|svg)$/i.test(lower)) {
             thumbnail = URL.createObjectURL(file);
             objectUrlsRef.current.add(thumbnail);
@@ -220,7 +227,7 @@ export default function ToolWorkspace({ tool, initialFile, onConsumeInitialFile,
           // Fallback to generic card if preview fails
         }
 
-        return { id, file, thumbnail, numPages };
+        return { id, file, thumbnail, numPages, cadStats };
       })
     );
 
@@ -368,6 +375,9 @@ export default function ToolWorkspace({ tool, initialFile, onConsumeInitialFile,
           htmlText,
           cadTheme,
           cadGrid,
+          cadLineWeight,
+          cadResolution,
+          cadPageSize,
           imageFormat,
           annotations,
           selectedPages,
@@ -617,6 +627,7 @@ export default function ToolWorkspace({ tool, initialFile, onConsumeInitialFile,
                       <div className="file-sub">
                         {formatBytes(item.file.size)}
                         {item.numPages ? ` • ${item.numPages} page${item.numPages > 1 ? 's' : ''}` : ''}
+                        {item.cadStats ? ` • ${item.cadStats.toLocaleString()} entities` : ''}
                       </div>
                     </div>
                     <div className="file-card-actions">
@@ -919,6 +930,44 @@ export default function ToolWorkspace({ tool, initialFile, onConsumeInitialFile,
                       <option value="dark">AutoCAD Dark (Cyan Lines)</option>
                     </select>
                   </div>
+                  <div className="inline-row">
+                    <div className="option-group" style={{ flex: 1 }}>
+                      <label className="option-label">Line Weight</label>
+                      <select
+                        className="text-input"
+                        value={cadLineWeight}
+                        onChange={(e) => setCadLineWeight(e.target.value)}
+                      >
+                        <option value="thin">Thin (Architectural)</option>
+                        <option value="normal">Normal</option>
+                        <option value="bold">Bold</option>
+                      </select>
+                    </div>
+                    <div className="option-group" style={{ flex: 1 }}>
+                      <label className="option-label">Resolution</label>
+                      <select
+                        className="text-input"
+                        value={cadResolution}
+                        onChange={(e) => setCadResolution(e.target.value)}
+                      >
+                        <option value="standard">HD (2200px)</option>
+                        <option value="ultra">Ultra-HD (3200px)</option>
+                      </select>
+                    </div>
+                  </div>
+                  {tool.id === 'cad-to-pdf' && (
+                    <div className="option-group">
+                      <label className="option-label">PDF Sheet Size</label>
+                      <select
+                        className="text-input"
+                        value={cadPageSize}
+                        onChange={(e) => setCadPageSize(e.target.value)}
+                      >
+                        <option value="auto">A4 (Auto Orientation)</option>
+                        <option value="a3">A3 Architectural Sheet</option>
+                      </select>
+                    </div>
+                  )}
                   {tool.id === 'cad-to-image' && (
                     <div className="option-group">
                       <label className="option-label">Output Image Format</label>

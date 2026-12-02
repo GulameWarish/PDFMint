@@ -18,11 +18,13 @@ export default function PdfEditorCanvas({ file, annotations, setAnnotations }) {
 
   useEffect(() => {
     let cancelled = false;
+    let loadingTask = null;
     (async () => {
       const bytes = new Uint8Array(await file.arrayBuffer());
-      const pdf = await pdfjsLib.getDocument({ data: bytes }).promise;
+      loadingTask = pdfjsLib.getDocument({ data: bytes });
+      const pdf = await loadingTask.promise;
       if (cancelled) {
-        await pdf.destroy();
+        loadingTask.destroy?.();
         return;
       }
       pdfRef.current = pdf;
@@ -31,10 +33,8 @@ export default function PdfEditorCanvas({ file, annotations, setAnnotations }) {
     })();
     return () => {
       cancelled = true;
-      if (pdfRef.current) {
-        pdfRef.current.destroy();
-        pdfRef.current = null;
-      }
+      pdfRef.current = null;
+      loadingTask?.destroy?.();
     };
   }, [file]);
 
