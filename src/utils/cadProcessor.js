@@ -152,89 +152,190 @@ export function parseDxfEntities(dxfText) {
   return entities;
 }
 
-function mapDwgEntity(ent) {
-  if (!ent || !ent.type) return null;
-  const colorIndex = ent.colorIndex ?? 7;
+function transformPoint(pt, tf) {
+  const sx = (pt.x - (tf.bx || 0)) * tf.sx;
+  const sy = (pt.y - (tf.by || 0)) * tf.sy;
+  const cos = Math.cos(tf.rot);
+  const sin = Math.sin(tf.rot);
+  return {
+    x: sx * cos - sy * sin + tf.tx,
+    y: sx * sin + sy * cos + tf.ty,
+  };
+}
 
-  switch (ent.type) {
-    case 'LINE':
-      return {
-        type: 'LINE',
-        x1: ent.startPoint?.x ?? 0,
-        y1: ent.startPoint?.y ?? 0,
-        x2: ent.endPoint?.x ?? 0,
-        y2: ent.endPoint?.y ?? 0,
-        colorIndex,
-      };
-    case 'CIRCLE':
-      return {
-        type: 'CIRCLE',
-        x: ent.center?.x ?? 0,
-        y: ent.center?.y ?? 0,
-        r: ent.radius ?? 0,
-        colorIndex,
-      };
-    case 'ARC': {
-      // LibreDWG angles are in radians; convert to degrees for unified renderer
-      const toDeg = (rad) => ((rad || 0) * 180) / Math.PI;
-      return {
-        type: 'ARC',
-        x: ent.center?.x ?? 0,
-        y: ent.center?.y ?? 0,
-        r: ent.radius ?? 0,
-        startAngle: toDeg(ent.startAngle),
-        endAngle: toDeg(ent.endAngle),
-        colorIndex,
-      };
+function pickTextPoint(ent) {
+  const sp = ent.startPoint || ent.insertionPoint || ent.position;
+  const ep = ent.endPoint;
+  if (
+    ep &&
+    Number.isFinite(ep.x) &&
+    Number.isFinite(ep.y) &&
+    (ent.halign || ent.valign || (sp && sp.x === 0 && sp.y === 0 && (ep.x !== 0 || ep.y !== 0)))
+  ) {
+    return ep;
+  }
+  return sp || { x: 0, y: 0 };
+}
+
+function mapDwgEntities(rawEntities, blockMap, outList, tf = { tx: 0, ty: 0, sx: 1, sy: 1, rot: 0, bx: 0, by: 0 }, depth = 0) {
+  if (!rawEntities || depth > 5) return;
+
+  const scaleAvg = (Math.abs(tf.sx) + Math.abs(tf.sy)) / 2;
+  const rotDeg = (tf.rot * 180) / Math.PI;
+
+  for (const ent of rawEntities) {
+    if (!ent || !ent.type) continue;
+    const colorIndex = ent.colorIndex ?? 7;
+
+    if (ent.type === 'INSERT') {
+      const block = blockMap.get(ent.name);
+      const ins = ent.insertionPoint || { x: 0, y: 0 };
+      const sxRaw = ent.scale?.x ?? ent.xScale ?? 1;
+      const syRaw = ent.scale?.y ?? ent.yScale ?? 1;
+      const rot = ent.rotation || 0;
+      const worldIns = transformPoint(ins, tf);
+
+      if (block && block.entities?.length) {
+        const bp = block.basePoint || { x: 0, y: 0 };
+        const childTf = {
+          tx: worldIns.x,
+          ty: worldIns.y,
+          sx: tf.sx * (sxRaw || 1),
+          sy: tf.sy * (syRaw || 1),
+          rot: tf.rot + rot,
+          bx: bp.x || 0,
+          by: bp.y || 0,
+        };
+        mapDwgEntities(block.entities, blockMap, outList, childTf, depth + 1);
+      }
+
+      if (ent.attribs?.length) {
+        mapDwgEntities(ent.attribs, blockMap, outList, tf, depth + 1);
+      }
+      continue;
     }
-    case 'LWPOLYLINE':
-    case 'POLYLINE':
-    case '2D_POLYLINE':
-    case '3D_POLYLINE':
-      return {
-        type: 'LWPOLYLINE',
-        points: (ent.vertices || []).map((v) => ({ x: v.x ?? 0, y: v.y ?? 0 })),
-        closed: Boolean((ent.flag ?? 0) & 1 || ent.closed),
-        colorIndex,
-      };
-    case 'SPLINE':
-      return {
-        type: 'SPLINE',
-        points: (ent.fitPoints?.length ? ent.fitPoints : ent.controlPoints || []).map((v) => ({
-          x: v.x ?? 0,
-          y: v.y ?? 0,
-        })),
-        colorIndex,
-      };
-    case 'ELLIPSE':
-      return {
-        type: 'ELLIPSE',
-        x: ent.center?.x ?? 0,
-        y: ent.center?.y ?? 0,
-        x2: ent.majorAxisEndPoint?.x ?? 10,
-        y2: ent.majorAxisEndPoint?.y ?? 0,
-        ratio: ent.axisRatio ?? 0.5,
-        colorIndex,
-      };
-    case 'TEXT':
-    case 'MTEXT':
-      return {
-        type: ent.type,
-        x: ent.startPoint?.x ?? ent.insertionPoint?.x ?? ent.position?.x ?? 0,
-        y: ent.startPoint?.y ?? ent.insertionPoint?.y ?? ent.position?.y ?? 0,
-        height: ent.textHeight ?? ent.height ?? 3,
-        text: ent.text ?? ent.contents ?? '',
-        colorIndex,
-      };
-    case 'POINT':
-      return {
-        type: 'POINT',
-        x: ent.position?.x ?? 0,
-        y: ent.position?.y ?? 0,
-        colorIndex,
-      };
-    default:
-      return null;
+
+    switch (ent.type) {
+      case 'LINE': {
+        const p1 = transformPoint(ent.startPoint || { x: 0, y: 0 }, tf);
+        const p2 = transformPoint(ent.endPoint || { x: 0, y: 0 }, tf);
+        outList.push({ type: 'LINE', x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, colorIndex });
+        break;
+      }
+      case 'CIRCLE': {
+        const c = transformPoint(ent.center || { x: 0, y: 0 }, tf);
+        outList.push({
+          type: 'CIRCLE',
+          x: c.x,
+          y: c.y,
+          r: (ent.radius ?? 0) * scaleAvg,
+          colorIndex,
+        });
+        break;
+      }
+      case 'ARC': {
+        const c = transformPoint(ent.center || { x: 0, y: 0 }, tf);
+        const toDeg = (rad) => ((rad || 0) * 180) / Math.PI;
+        outList.push({
+          type: 'ARC',
+          x: c.x,
+          y: c.y,
+          r: (ent.radius ?? 0) * scaleAvg,
+          startAngle: toDeg(ent.startAngle) + rotDeg,
+          endAngle: toDeg(ent.endAngle) + rotDeg,
+          colorIndex,
+        });
+        break;
+      }
+      case 'LWPOLYLINE':
+      case 'POLYLINE':
+      case '2D_POLYLINE':
+      case '3D_POLYLINE': {
+        const pts = (ent.vertices || []).map((v) => transformPoint({ x: v.x ?? 0, y: v.y ?? 0 }, tf));
+        if (pts.length > 1) {
+          outList.push({
+            type: 'LWPOLYLINE',
+            points: pts,
+            closed: Boolean((ent.flag ?? 0) & 1 || ent.closed),
+            colorIndex,
+          });
+        }
+        break;
+      }
+      case 'SPLINE': {
+        const src = ent.fitPoints?.length ? ent.fitPoints : ent.controlPoints || [];
+        const pts = src.map((v) => transformPoint({ x: v.x ?? 0, y: v.y ?? 0 }, tf));
+        if (pts.length > 1) {
+          outList.push({ type: 'SPLINE', points: pts, colorIndex });
+        }
+        break;
+      }
+      case 'ELLIPSE': {
+        const c = transformPoint(ent.center || { x: 0, y: 0 }, tf);
+        const maj = ent.majorAxisEndPoint || { x: 10, y: 0 };
+        const cos = Math.cos(tf.rot);
+        const sin = Math.sin(tf.rot);
+        const mx = maj.x * tf.sx;
+        const my = maj.y * tf.sy;
+        outList.push({
+          type: 'ELLIPSE',
+          x: c.x,
+          y: c.y,
+          x2: mx * cos - my * sin,
+          y2: mx * sin + my * cos,
+          ratio: ent.axisRatio ?? 0.5,
+          colorIndex,
+        });
+        break;
+      }
+      case 'SOLID':
+      case '3DFACE': {
+        const rawPts = [ent.firstCorner, ent.secondCorner, ent.thirdCorner, ent.fourthCorner].filter(Boolean);
+        const pts = rawPts.map((p) => transformPoint(p, tf));
+        if (pts.length >= 3) {
+          outList.push({ type: 'LWPOLYLINE', points: pts, closed: true, colorIndex });
+        }
+        break;
+      }
+      case 'TEXT':
+      case 'MTEXT':
+      case 'ATTRIB': {
+        const pt = transformPoint(pickTextPoint(ent), tf);
+        const text = ent.text ?? ent.contents ?? '';
+        if (text) {
+          outList.push({
+            type: 'TEXT',
+            x: pt.x,
+            y: pt.y,
+            height: (ent.textHeight ?? ent.height ?? 3) * scaleAvg,
+            text,
+            colorIndex,
+          });
+        }
+        break;
+      }
+      case 'POINT': {
+        const p = transformPoint(ent.position || { x: 0, y: 0 }, tf);
+        outList.push({ type: 'POINT', x: p.x, y: p.y, colorIndex });
+        break;
+      }
+      default: {
+        // Handle DIMENSION entities if they carry block geometry or definition points
+        if (ent.type.includes('DIMENSION')) {
+          if (ent.name && blockMap.has(ent.name)) {
+            const block = blockMap.get(ent.name);
+            if (block?.entities?.length) {
+              mapDwgEntities(block.entities, blockMap, outList, tf, depth + 1);
+            }
+          } else if (ent.subDefinitionPoint1 && ent.subDefinitionPoint2) {
+            const p1 = transformPoint(ent.subDefinitionPoint1, tf);
+            const p2 = transformPoint(ent.subDefinitionPoint2, tf);
+            outList.push({ type: 'LINE', x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, colorIndex });
+          }
+        }
+        break;
+      }
+    }
   }
 }
 
@@ -247,60 +348,90 @@ export async function parseDwgEntities(arrayBuffer) {
   }
   try {
     const db = libredwg.convert(dwg);
-    const rawEntities = db?.entities || [];
-    const mapped = [];
-    for (const ent of rawEntities) {
-      const m = mapDwgEntity(ent);
-      if (m) mapped.push(m);
+    const blockMap = new Map();
+    const blockEntries = db?.tables?.BLOCK_RECORD?.entries || [];
+    for (const b of blockEntries) {
+      if (b?.name) {
+        blockMap.set(b.name, b);
+      }
     }
-    return mapped;
+    const outList = [];
+    mapDwgEntities(db?.entities || [], blockMap, outList);
+    return outList;
   } finally {
     libredwg.dwg_free(dwg);
   }
 }
 
 function computeBounds(entities) {
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
+  const xs = [];
+  const ys = [];
 
-  const expand = (x, y) => {
-    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-    if (x < minX) minX = x;
-    if (y < minY) minY = y;
-    if (x > maxX) maxX = x;
-    if (y > maxY) maxY = y;
+  const pushPt = (x, y) => {
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      xs.push(x);
+      ys.push(y);
+    }
   };
 
   for (const e of entities) {
     if (e.type === 'LINE') {
-      expand(e.x1, e.y1);
-      expand(e.x2, e.y2);
+      pushPt(e.x1, e.y1);
+      pushPt(e.x2, e.y2);
     } else if (e.type === 'CIRCLE' || e.type === 'ARC') {
       const r = e.r || 0;
-      expand((e.x || 0) - r, (e.y || 0) - r);
-      expand((e.x || 0) + r, (e.y || 0) + r);
+      pushPt((e.x || 0) - r, (e.y || 0) - r);
+      pushPt((e.x || 0) + r, (e.y || 0) + r);
     } else if (e.type === 'LWPOLYLINE' || e.type === 'SPLINE') {
-      for (const p of e.points) expand(p.x, p.y);
+      for (const p of e.points) pushPt(p.x, p.y);
     } else if (e.type === 'POINT' || e.type === 'TEXT' || e.type === 'MTEXT') {
-      expand(e.x, e.y);
+      pushPt(e.x, e.y);
     } else if (e.type === 'ELLIPSE') {
       const rx = Math.hypot(e.x2 || 0, e.y2 || 0);
-      expand((e.x || 0) - rx, (e.y || 0) - rx);
-      expand((e.x || 0) + rx, (e.y || 0) + rx);
+      pushPt((e.x || 0) - rx, (e.y || 0) - rx);
+      pushPt((e.x || 0) + rx, (e.y || 0) + rx);
     }
   }
 
-  if (!Number.isFinite(minX)) {
+  if (xs.length === 0) {
     return { minX: 0, minY: 0, maxX: 100, maxY: 100 };
   }
-  return { minX, minY, maxX, maxY };
+
+  xs.sort((a, b) => a - b);
+  ys.sort((a, b) => a - b);
+
+  const rawMinX = xs[0];
+  const rawMaxX = xs[xs.length - 1];
+  const rawMinY = ys[0];
+  const rawMaxY = ys[ys.length - 1];
+
+  // Filter out stray (0,0) or far-away outlier entities if >20 points exist
+  if (xs.length >= 20) {
+    const qLow = Math.floor(xs.length * 0.03);
+    const qHigh = Math.min(xs.length - 1, Math.ceil(xs.length * 0.97));
+    const coreW = xs[qHigh] - xs[qLow];
+    const coreH = ys[qHigh] - ys[qLow];
+    const rawW = rawMaxX - rawMinX;
+    const rawH = rawMaxY - rawMinY;
+
+    if ((coreW > 0 && rawW > coreW * 3) || (coreH > 0 && rawH > coreH * 3)) {
+      const padX = coreW * 0.08;
+      const padY = coreH * 0.08;
+      return {
+        minX: xs[qLow] - padX,
+        maxX: xs[qHigh] + padX,
+        minY: ys[qLow] - padY,
+        maxY: ys[qHigh] + padY,
+      };
+    }
+  }
+
+  return { minX: rawMinX, minY: rawMinY, maxX: rawMaxX, maxY: rawMaxY };
 }
 
 export function renderEntitiesToCanvas(
   entities,
-  { width = 1600, height = 1130, theme = 'paper', showGrid = true } = {}
+  { width = 2400, height = 1700, theme = 'paper', showGrid = true } = {}
 ) {
   const bounds = computeBounds(entities);
   const palette = THEMES[theme] || THEMES.paper;
@@ -331,7 +462,7 @@ export function renderEntitiesToCanvas(
     }
   }
 
-  const padding = 60;
+  const padding = 50;
   const dw = Math.max(bounds.maxX - bounds.minX, 1e-3);
   const dh = Math.max(bounds.maxY - bounds.minY, 1e-3);
   const scale = Math.min((width - padding * 2) / dw, (height - padding * 2) / dh);
@@ -352,7 +483,7 @@ export function renderEntitiesToCanvas(
     }
     ctx.strokeStyle = stroke;
     ctx.fillStyle = stroke;
-    ctx.lineWidth = Math.max(1.2, Math.min(2.4, width / 750));
+    ctx.lineWidth = Math.max(1.0, Math.min(2.0, width / 900));
 
     if (e.type === 'LINE') {
       ctx.beginPath();
@@ -378,10 +509,13 @@ export function renderEntitiesToCanvas(
       if (e.closed) ctx.closePath();
       ctx.stroke();
     } else if ((e.type === 'TEXT' || e.type === 'MTEXT') && e.text) {
-      const fontSize = Math.max(10, Math.min(36, (e.height || 3) * scale));
+      const px = tx(e.x || 0);
+      const py = ty(e.y || 0);
+      if (px < -200 || px > width + 200 || py < -200 || py > height + 200) continue;
+      const fontSize = Math.max(9, Math.min(28, (e.height || 3) * scale));
       ctx.font = `${fontSize}px Inter, sans-serif`;
       const cleanText = e.text.replace(/\\P/g, ' ').replace(/\{[^}]*;|}/g, '');
-      ctx.fillText(cleanText, tx(e.x || 0), ty(e.y || 0));
+      ctx.fillText(cleanText, px, py);
     } else if (e.type === 'ELLIPSE') {
       const rx = Math.hypot(e.x2 || 0, e.y2 || 0) * scale;
       const ry = rx * (e.ratio || 0.5);
