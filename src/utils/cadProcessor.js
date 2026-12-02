@@ -339,6 +339,64 @@ function mapDwgEntities(rawEntities, blockMap, outList, tf = { tx: 0, ty: 0, sx:
   }
 }
 
+function computeRobustDwgViewBox(db) {
+  const xs = [];
+  const ys = [];
+  const push = (p) => {
+    if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) {
+      xs.push(p.x);
+      ys.push(p.y);
+    }
+  };
+
+  for (const e of db?.entities || []) {
+    push(e.startPoint);
+    push(e.endPoint);
+    push(e.center);
+    push(e.insertionPoint);
+    push(e.position);
+    if (e.vertices) {
+      for (const v of e.vertices) push(v);
+    }
+  }
+
+  if (xs.length < 10) return null;
+  xs.sort((a, b) => a - b);
+  ys.sort((a, b) => a - b);
+
+  const rawMinX = xs[0];
+  const rawMaxX = xs[xs.length - 1];
+  const rawMinY = ys[0];
+  const rawMaxY = ys[ys.length - 1];
+
+  const qLow = Math.floor(xs.length * 0.02);
+  const qHigh = Math.min(xs.length - 1, Math.ceil(xs.length * 0.98));
+  const coreW = Math.max(xs[qHigh] - xs[qLow], 1e-3);
+  const coreH = Math.max(ys[qHigh] - ys[qLow], 1e-3);
+
+  const rawW = rawMaxX - rawMinX;
+  const rawH = rawMaxY - rawMinY;
+
+  // Use clustered 2%-98% bounds whenever outliers inflate the total span
+  const useCluster = rawW > coreW * 2.5 || rawH > coreH * 2.5;
+  const minX = useCluster ? xs[qLow] : rawMinX;
+  const maxX = useCluster ? xs[qHigh] : rawMaxX;
+  const minY = useCluster ? ys[qLow] : rawMinY;
+  const maxY = useCluster ? ys[qHigh] : rawMaxY;
+
+  const w = Math.max(maxX - minX, 1);
+  const h = Math.max(maxY - minY, 1);
+  const padX = w * 0.05;
+  const padY = h * 0.05;
+
+  return {
+    x: minX - padX,
+    y: -(maxY + padY),
+    width: w + padX * 2,
+    height: h + padY * 2,
+  };
+}
+
 export async function renderDwgToSvg(arrayBuffer) {
   const { Dwg_File_Type } = await import('@mlightcad/libredwg-web');
   const libredwg = await getLibreDwg();
@@ -348,8 +406,17 @@ export async function renderDwgToSvg(arrayBuffer) {
   }
   try {
     const db = libredwg.convert(dwg);
-    const svg = libredwg.dwg_to_svg(db);
-    const entityCount = (db?.entities?.length || 0);
+    let svg = libredwg.dwg_to_svg(db);
+    const robustVb = computeRobustDwgViewBox(db);
+    if (robustVb && svg) {
+      svg = svg.replace(
+        /viewBox="[^"]+"/,
+        `viewBox="${robustVb.x} ${robustVb.y} ${robustVb.width} ${robustVb.height}"`
+      );
+      const strokeW = Math.max(robustVb.width, robustVb.height) * 0.0007;
+      svg = svg.replace(/stroke-width="0\.1%"/, `stroke-width="${strokeW}"`);
+    }
+    const entityCount = db?.entities?.length || 0;
     return { svg, db, entityCount };
   } finally {
     libredwg.dwg_free(dwg);
